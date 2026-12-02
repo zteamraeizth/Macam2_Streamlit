@@ -12,34 +12,21 @@ def clean_spaces(text: str) -> str:
 
 
 def extract_nama_peserta_from_lines(lines: list[str]) -> list[str]:
-    """
-    Mengekstrak nama peserta berdasarkan baris 'nama/NIP :' di mana saja
-    setelah paragraf pendahuluan (sebelum blok 'untuk melaksanakan tugas' / 'hari/tanggal').
-    """
     nama_list = []
-    in_tugas_section = False
 
     for line in lines:
         low = line.lower()
 
-        # Jika sudah masuk bagian pelaksanaan tugas, hentikan pencarian blok peserta
-        if re.search(r"\buntuk\s+melaksanakan\s+tugas\b", low) or re.match(
-            r"^(hari\s*[/:\s]*tanggal|waktu|tempat|agenda)\b", low
-        ):
-            in_tugas_section = True
+        # Berhenti jika sudah masuk bagian pelaksanaan tugas
+        if re.search(r"\buntuk\s+melaksanakan\s+tugas\b", low):
             break
 
-        if in_tugas_section:
-            continue
-
-        # Cocokkan baris seperti: "1. nama/NIP : Sigma Tsalits Najih/ 19971022..."
+        # Tangkap baris yang mengandung 'nama/NIP' atau 'nama / nip'
         m = re.search(r"nama\s*/\s*nip\s*[:\-]?\s*(.+)", line, re.IGNORECASE)
         if m:
             raw_val = m.group(1).strip()
-            # Ambil bagian sebelum '/' (biasanya pemisah NIP) jika ada
             nama_part = raw_val.split("/")[0] if "/" in raw_val else raw_val
             nama_bersih = clean_spaces(nama_part)
-            # Buang nomor urut di depan jika ikut terbaca
             nama_bersih = re.sub(r"^\d+[\.\)]\s*", "", nama_bersih).strip()
             if nama_bersih:
                 nama_list.append(nama_bersih)
@@ -48,11 +35,6 @@ def extract_nama_peserta_from_lines(lines: list[str]) -> list[str]:
 
 
 def extract_field_block(lines: list[str], start_pattern: str, stop_patterns: list[str]) -> str:
-    """
-    Mengambil nilai field mulai dari baris yang cocok dengan `start_pattern`
-    (termasuk lanjutan baris multi-line / bernomor 1., 2., dst.) sampai bertemu
-    salah satu `stop_patterns`.
-    """
     capturing = False
     collected = []
 
@@ -61,16 +43,13 @@ def extract_field_block(lines: list[str], start_pattern: str, stop_patterns: lis
 
     for line in lines:
         if not capturing:
-            m = start_re.search(line)
-            if m:
+            if start_re.search(line):
                 capturing = True
-                # Ambil teks setelah titik dua / label pada baris awal
                 after_label = re.split(r":", line, maxsplit=1)
-                val = after_label[1].strip() if len(after_label) > 1 else line.strip()
+                val = after_label[1].strip() if len(after_label) > 1 else ""
                 if val:
                     collected.append(val)
         else:
-            # Cek apakah baris ini sudah masuk field berikutnya / penutup
             if any(sr.search(line) for sr in stop_res):
                 break
             collected.append(line.strip())
@@ -90,7 +69,7 @@ def extract_surat_tugas_data(pdf_file):
     try:
         with pdfplumber.open(pdf_file) as pdf:
             for page in pdf.pages:
-                txt = page.extract_text()
+                txt = page.extract_text() or page.extract_text(layout=True)
                 if txt:
                     pages_raw.append(txt)
                     for ln in txt.splitlines():
@@ -99,13 +78,12 @@ def extract_surat_tugas_data(pdf_file):
                             all_lines.append(ln_clean)
     except Exception as e:
         st.error(f"Gagal membaca file {pdf_file.name}: {e}")
-        return None
+        return None, ""
 
-    full_text_all_pages = clean_spaces("\n".join(pages_raw))
+    raw_combined = "\n".join(pages_raw)
+    full_text_all_pages = clean_spaces(raw_combined)
 
-    # -------------------------------------------------------------
-    # 1. NOMOR SURAT TUGAS (fleksibel di baris manapun)
-    # -------------------------------------------------------------
+    # 1. NOMOR SURAT TUGAS
     nomor_st = "-"
     st_patterns = [
         r"\bNOMOR\s*[:\-]?\s*(ST[-/][A-Z0-9\.\-/]+)",
@@ -117,24 +95,19 @@ def extract_surat_tugas_data(pdf_file):
             nomor_st = re.sub(r"\s+", "", m.group(1)).strip()
             break
 
-    # -------------------------------------------------------------
     # 2. NAMA PESERTA & JUMLAH ORANG
-    # -------------------------------------------------------------
     daftar_nama_peserta = extract_nama_peserta_from_lines(all_lines)
-
     if daftar_nama_peserta:
         jumlah_orang = len(daftar_nama_peserta)
     else:
         nip_matches = re.findall(r"\b\d{8}\s?\d{6}\s?\d{1}\s?\d{3}\b", full_text_all_pages)
         jumlah_orang = len(nip_matches) if nip_matches else "-"
 
-    # -------------------------------------------------------------
     # 3. HARI & TANGGAL PELAKSANAAN
-    # -------------------------------------------------------------
     hari_tgl_raw = extract_field_block(
         all_lines,
-        start_pattern=r"^hari\s*[/:\s]*tanggal\b",
-        stop_patterns=[r"^waktu\b", r"^tempat\b", r"^agenda\b", r"^surat\s+tugas\s+ini\b"],
+        start_pattern=r"hari\s*[/:\s]*tanggal\s*:",
+        stop_patterns=[r"\bwaktu\s*:", r"\btempat\s*:", r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b"],
     )
 
     hari = "-"
@@ -147,43 +120,34 @@ def extract_surat_tugas_data(pdf_file):
         else:
             tanggal = hari_tgl_raw
 
-    # -------------------------------------------------------------
     # 4. WAKTU
-    # -------------------------------------------------------------
     waktu = extract_field_block(
         all_lines,
-        start_pattern=r"^waktu\b",
-        stop_patterns=[r"^tempat\b", r"^agenda\b", r"^surat\s+tugas\s+ini\b"],
+        start_pattern=r"\bwaktu\s*:",
+        stop_patterns=[r"\btempat\s*:", r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b"],
     )
 
-    # -------------------------------------------------------------
     # 5. TEMPAT
-    # -------------------------------------------------------------
     tempat = extract_field_block(
         all_lines,
-        start_pattern=r"^tempat\b",
-        stop_patterns=[r"^agenda\b", r"^surat\s+tugas\s+ini\b", r"^demikian\b"],
+        start_pattern=r"\btempat\s*:",
+        stop_patterns=[r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b", r"\bdemikian\b"],
     )
 
-    # -------------------------------------------------------------
     # 6. AGENDA
-    # -------------------------------------------------------------
     agenda = extract_field_block(
         all_lines,
-        start_pattern=r"^agenda\b",
+        start_pattern=r"\bagenda\s*:",
         stop_patterns=[
-            r"^surat\s+tugas\s+ini\b",
-            r"^demikian\b",
-            r"^biaya\b",
-            r"^segala\s+biaya\b",
-            r"^dibebankan\b",
-            r"^beban\s+biaya\b",
+            r"\bsurat\s+tugas\s+ini\b",
+            r"\bdemikian\b",
+            r"\bbiaya\b",
+            r"\bsegala\s+biaya\b",
+            r"\bdibebankan\b",
         ],
     )
 
-    # -------------------------------------------------------------
-    # 7. TANGGAL PENETAPAN SURAT (di halaman manapun, ambil yang paling akhir)
-    # -------------------------------------------------------------
+    # 7. TANGGAL PENETAPAN SURAT
     bulan_indo = (
         r"(?:Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|"
         r"September|Oktober|November|Desember)"
@@ -195,17 +159,16 @@ def extract_surat_tugas_data(pdf_file):
     )
     tanggal_surat = tgl_matches[-1] if tgl_matches else "-"
 
-    # -------------------------------------------------------------
-    # 8. VALIDASI PEMBEBANAN DIPA (cek seluruh halaman termasuk hal. 2+)
-    # -------------------------------------------------------------
+    # 8. VALIDASI PEMBEBANAN DIPA (lintas halaman)
     dipa_pattern = re.compile(
         r"dipa.*?ba[\s\.\-]*015.*?kpp\s+pratama\s+jakarta\s+duren\s+sawit",
         re.IGNORECASE,
     )
-    if dipa_pattern.search(full_text_all_pages):
-        status_dipa = "Ada (DIPA BA 015 KPP Pratama Jakarta Duren Sawit)"
-    else:
-        status_dipa = "Tidak Ada"
+    status_dipa = (
+        "Ada (DIPA BA 015 KPP Pratama Jakarta Duren Sawit)"
+        if dipa_pattern.search(full_text_all_pages)
+        else "Tidak Ada"
+    )
 
     result = {
         "Nama File": pdf_file.name,
@@ -228,7 +191,7 @@ def extract_surat_tugas_data(pdf_file):
             else "-"
         )
 
-    return result
+    return result, raw_combined
 
 
 # ================= INTERFACE STREAMLIT =================
@@ -247,10 +210,12 @@ uploaded_files = st.file_uploader(
 
 if uploaded_files:
     data_list = []
+    debug_texts = {}
 
     with st.spinner("Sedang memproses file PDF..."):
         for pdf_file in uploaded_files:
-            res = extract_surat_tugas_data(pdf_file)
+            res, raw_txt = extract_surat_tugas_data(pdf_file)
+            debug_texts[pdf_file.name] = raw_txt
             if res:
                 data_list.append(res)
 
@@ -260,7 +225,10 @@ if uploaded_files:
         st.subheader(f"Hasil Ekstraksi ({len(data_list)} File)")
         st.dataframe(df, use_container_width=True)
 
-        # Export ke Excel
+        with st.expander("🔍 Cek Teks Mentah Hasil Ekstraksi PDF (Debug)"):
+            selected_file = st.selectbox("Pilih file untuk diperiksa:", list(debug_texts.keys()))
+            st.text(debug_texts[selected_file] or "[KOSONG - Kemungkinan file scan/gambar atau tidak memiliki lapisan teks]")
+
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Data Surat Tugas")
