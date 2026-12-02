@@ -7,32 +7,38 @@ import streamlit as st
 MAX_PESERTA = 8
 
 
-def extract_nama_peserta_st(text_by_lines):
+def normalize_whitespace(text):
+    """Menggabungkan seluruh baris dan spasi berlebih menjadi satu spasi tunggal."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def extract_nama_peserta_st(full_text_clean):
     """
-    Mengekstrak daftar nama peserta ST dari blok:
-    nama/NIP, pangkat/golongan, jabatan, unit kerja
+    Mengekstrak daftar nama peserta ST secara fleksibel tanpa bergantung pada
+    panjang paragraf pendahuluan atau nomor baris.
     """
     nama_list = []
 
+    # Ambil blok mulai dari 'dengan ini kami menugasi' atau kemunculan 'nama/NIP' pertama
+    # hingga penanda 'untuk melaksanakan tugas' atau 'hari/tanggal'
     blok_peserta_match = re.search(
-        r"(?:nama\s*/\s*NIP.*?)(?=\s*untuk melaksanakan tugas|\s*hari\s*[/:\s]*tanggal|$)",
-        text_by_lines,
-        re.IGNORECASE | re.DOTALL,
-    )
-
-    if not blok_peserta_match:
-        return nama_list
-
-    blok_peserta = blok_peserta_match.group(0)
-
-    # Tangkap teks setelah 'nama/NIP :' sampai sebelum '/' (NIP) atau akhir baris
-    pattern = re.compile(
-        r"nama\s*/\s*NIP\s*:\s*([^/\n\r]+)",
+        r"(?:dengan ini kami menugasi\s*:?|(?=\d+\.\s*nama\s*/\s*NIP))(.*?)(?=untuk melaksanakan tugas|hari\s*[/:\s]*tanggal|$)",
+        full_text_clean,
         re.IGNORECASE,
     )
 
-    for match in pattern.finditer(blok_peserta):
-        nama_bersih = re.sub(r"\s+", " ", match.group(1).strip())
+    area_pencarian = blok_peserta_match.group(1) if blok_peserta_match else full_text_clean
+
+    # Tangkap teks setelah 'nama/NIP :' sampai sebelum '/' (pemisah NIP) atau 'pangkat/golongan'
+    pattern = re.compile(
+        r"nama\s*/\s*NIP\s*:\s*(.*?)(?=\s*/|\s*pangkat\s*/\s*golongan|$)",
+        re.IGNORECASE,
+    )
+
+    for match in pattern.finditer(area_pencarian):
+        nama_bersih = match.group(1).strip()
+        # Hapus karakter sisa yang tidak perlu di ujung nama
+        nama_bersih = re.sub(r"[:\-]+$", "", nama_bersih).strip()
         if nama_bersih:
             nama_list.append(nama_bersih)
 
@@ -40,65 +46,59 @@ def extract_nama_peserta_st(text_by_lines):
 
 
 def extract_surat_tugas_data(pdf_file):
-    text_full = ""
+    pages_text = []
     try:
         with pdfplumber.open(pdf_file) as pdf:
             for page in pdf.pages:
-                extracted = page.extract_text()
+                extracted = page.extract_text(layout=False)
                 if extracted:
-                    text_full += extracted + "\n"
+                    pages_text.append(extracted)
     except Exception as e:
         st.error(f"Gagal membaca file {pdf_file.name}: {e}")
         return None
 
-    # Bersihkan spasi horizontal berlebih tanpa merusak baris baru terlebih dahulu
-    clean_lines = [
-        line.strip() for line in text_full.split("\n") if line.strip()
-    ]
-    text_by_lines = "\n".join(clean_lines)
+    # Gabungkan seluruh halaman (Hal 1, Hal 2, dst.)
+    raw_full_text = "\n".join(pages_text)
+    # Teks satu baris panjang (kebal terhadap panjang paragraf & ganti halaman)
+    clean_flat_text = normalize_whitespace(raw_full_text)
 
     # -------------------------------------------------------------
     # 1. NOMOR SURAT TUGAS
     # -------------------------------------------------------------
     nomor_st = "-"
     st_match = re.search(
-        r"(?:NOMOR|ST)\s*[:\.-]?\s*((?:ST\s*[\/:-]?)?\s*[A-Z0-9]+(?:\s*[\/\.-]\s*[A-Z0-9]+)+)",
-        text_by_lines,
+        r"SURAT\s+TUGAS\s+NOMOR\s+([A-Z0-9\.\-\/]+)",
+        clean_flat_text,
         re.IGNORECASE,
     )
+    if not st_match:
+        st_match = re.search(
+            r"\bNOMOR\s*[:\.-]?\s*(ST[-/][A-Z0-9\.\/-]+)",
+            clean_flat_text,
+            re.IGNORECASE,
+        )
 
     if st_match:
-        nomor_raw = st_match.group(1).strip()
-        nomor_st = re.sub(r"\s*([\/:-])\s*", r"\1", nomor_raw)
-    else:
-        fallback_match = re.search(
-            r"\b(ST[-/][A-Z0-9\.\/-]+)\b", text_by_lines, re.IGNORECASE
-        )
-        if fallback_match:
-            nomor_st = re.sub(r"\s+", "", fallback_match.group(1))
+        nomor_st = st_match.group(1).strip()
 
     # -------------------------------------------------------------
     # 2. NAMA PESERTA & JUMLAH ORANG / PERSONEL
     # -------------------------------------------------------------
-    daftar_nama_peserta = extract_nama_peserta_st(text_by_lines)
+    daftar_nama_peserta = extract_nama_peserta_st(clean_flat_text)
 
     if daftar_nama_peserta:
         jumlah_orang = len(daftar_nama_peserta)
     else:
-        nama_nip_matches = re.findall(
-            r"nama\s*/\s*NIP", text_by_lines, re.IGNORECASE
-        )
-        jumlah_orang = len(nama_nip_matches)
-
-        if jumlah_orang == 0:
-            nip_matches = re.findall(r"\b\d{8}\s?\d{6}\s?\d{1}\s?\d{3}\b", text_by_lines)
-            jumlah_orang = len(nip_matches) if len(nip_matches) > 0 else "-"
+        nama_nip_matches = re.findall(r"nama\s*/\s*NIP", clean_flat_text, re.IGNORECASE)
+        jumlah_orang = len(nama_nip_matches) if nama_nip_matches else "-"
 
     # -------------------------------------------------------------
     # 3. HARI & TANGGAL PELAKSANAAN
     # -------------------------------------------------------------
     hari_tgl_match = re.search(
-        r"hari\s*[/:\s]*tanggal\s*:\s*([^\n\r]+)", text_by_lines, re.IGNORECASE
+        r"hari\s*[/:\s]*tanggal\s*:\s*(.*?)(?=\s*waktu\s*:|\s*tempat\s*:|\s*agenda\s*:|$)",
+        clean_flat_text,
+        re.IGNORECASE,
     )
 
     hari = "-"
@@ -107,7 +107,6 @@ def extract_surat_tugas_data(pdf_file):
     if hari_tgl_match:
         full_hari_tgl = hari_tgl_match.group(1).strip()
         parts = re.split(r"[,/]", full_hari_tgl, maxsplit=1)
-
         if len(parts) == 2:
             hari = parts[0].strip()
             tanggal = parts[1].strip()
@@ -118,7 +117,9 @@ def extract_surat_tugas_data(pdf_file):
     # 4. WAKTU
     # -------------------------------------------------------------
     waktu_match = re.search(
-        r"waktu\s*:\s*([^\n\r]+)", text_by_lines, re.IGNORECASE
+        r"waktu\s*:\s*(.*?)(?=\s*tempat\s*:|\s*agenda\s*:|\s*Surat Tugas ini|$)",
+        clean_flat_text,
+        re.IGNORECASE,
     )
     waktu = waktu_match.group(1).strip() if waktu_match else "-"
 
@@ -126,13 +127,12 @@ def extract_surat_tugas_data(pdf_file):
     # 5. TEMPAT
     # -------------------------------------------------------------
     tempat_match = re.search(
-        r"tempat\s*:\s*(.*?)(?=\s*agenda\s*:|\n\s*Surat Tugas ini|$)",
-        text_by_lines,
-        re.IGNORECASE | re.DOTALL,
+        r"tempat\s*:\s*(.*?)(?=\s*agenda\s*:|\s*Surat Tugas ini|$)",
+        clean_flat_text,
+        re.IGNORECASE,
     )
     if tempat_match:
-        tempat_raw = tempat_match.group(1).strip()
-        tempat = " ".join(tempat_raw.split())
+        tempat = tempat_match.group(1).strip()
         tempat = re.sub(r"\s*(\d+\.)\s*", r" \1 ", tempat).strip()
         tempat = re.sub(r"\s+", " ", tempat)
     else:
@@ -141,41 +141,38 @@ def extract_surat_tugas_data(pdf_file):
     # -------------------------------------------------------------
     # 6. AGENDA
     # -------------------------------------------------------------
+    # Berhenti tepat saat bertemu kalimat penutup 'Surat Tugas ini' atau 'Demikian'
     agenda_match = re.search(
-        r"agenda\s*:\s*(.*?)(?=\s*Surat Tugas ini|\s*untuk melaksanakan|\n\n|$)",
-        text_by_lines,
-        re.IGNORECASE | re.DOTALL,
+        r"agenda\s*:\s*(.*?)(?=\s*Surat Tugas ini|\s*Demikian|\s*Biaya|\s*Segala biaya|$)",
+        clean_flat_text,
+        re.IGNORECASE,
     )
     if agenda_match:
-        agenda = " ".join(agenda_match.group(1).split())
+        agenda = agenda_match.group(1).strip()
+        agenda = re.sub(r"\s*(\d+\.)\s*", r" \1 ", agenda).strip()
+        agenda = re.sub(r"\s+", " ", agenda)
     else:
         agenda = "-"
 
     # -------------------------------------------------------------
-    # 7. TANGGAL PENETAPAN SURAT
+    # 7. TANGGAL PENETAPAN SURAT (Cari di seluruh halaman, ambil yang terakhir)
     # -------------------------------------------------------------
-    tgl_surat_match = re.search(
-        r"([A-Za-z]+,\s*\d{1,2}\s+[A-Za-z]+\s+\d{4})", text_by_lines
-    )
     tanggal_surat_list = re.findall(
-        r"([A-Z][a-z]+,\s*\d{1,2}\s+[A-Z][a-z]+\s+\d{4})", text_full
+        r"([A-Za-z]+,\s*\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+        clean_flat_text,
     )
-    tanggal_surat = (
-        tanggal_surat_list[-1]
-        if tanggal_surat_list
-        else (tgl_surat_match.group(1) if tgl_surat_match else "-")
-    )
+    tanggal_surat = tanggal_surat_list[-1] if tanggal_surat_list else "-"
 
     # -------------------------------------------------------------
-    # 8. VALIDASI PEMBEBANAN DIPA
+    # 8. VALIDASI PEMBEBANAN DIPA (Lintas Halaman / Hal 1 - Terakhir)
     # -------------------------------------------------------------
+    # Fleksibel terhadap variasi spasi, tanda hubung (BA-015 / BA 015 / BA.015), dan pindah halaman
     dipa_pattern = re.compile(
-        r"bebankan\s+pada\s+dipa.*ba\s*015.*kpp\s+pratama\s+jakarta\s+duren\s+sawit",
-        re.IGNORECASE | re.DOTALL,
+        r"(?:bebankan|pembebanan).*?dipa.*?ba[\s\.\-]*015.*?kpp\s+pratama\s+jakarta\s+duren\s+sawit",
+        re.IGNORECASE,
     )
-    normalized_text = re.sub(r"\s+", " ", text_full)
 
-    if dipa_pattern.search(normalized_text):
+    if dipa_pattern.search(clean_flat_text):
         status_dipa = "Ada (DIPA BA 015 KPP Pratama Jakarta Duren Sawit)"
     else:
         status_dipa = "Tidak Ada"
