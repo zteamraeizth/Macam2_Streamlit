@@ -26,11 +26,13 @@ def parse_multi_data_kegiatan(raw_text):
         nama_kegiatan = lines[i - 1].strip() if i > 0 else "-"
 
         # 3. Rentang baris SETELAH ID Kegiatan saat ini (hingga sebelum Nama Kegiatan berikutnya)
-        end_idx = id_indices[idx + 1] - 1 if idx + 1 < len(id_indices) else len(lines)
+        end_idx = (
+            id_indices[idx + 1] - 1 if idx + 1 < len(id_indices) else len(lines)
+        )
         block_lines = lines[i + 1 : end_idx]
         block_text = " ".join(block_lines)
 
-        # 4. Tanggal (Mencari format tanggal Indonesia, contoh "20 November 2026")
+        # 4. Tanggal (Mencari format tanggal Indonesia, ditambahkan petik ' di depan)
         tanggal_str = "-"
         match_tgl = re.search(
             r"(\d{1,2}\s+(?:Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4})",
@@ -38,7 +40,7 @@ def parse_multi_data_kegiatan(raw_text):
             re.IGNORECASE,
         )
         if match_tgl:
-            tanggal_str = match_tgl.group(1).strip()
+            tanggal_str = f"'{match_tgl.group(1).strip()}"
 
         # 5. Nomor Surat Tugas (ST)
         nomor_st = "-"
