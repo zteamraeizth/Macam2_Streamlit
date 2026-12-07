@@ -107,7 +107,13 @@ def extract_surat_tugas_data(pdf_file):
     hari_tgl_raw = extract_field_block(
         all_lines,
         start_pattern=r"hari\s*[/:\s]*tanggal\s*:",
-        stop_patterns=[r"\bwaktu\s*:", r"\btempat\s*:", r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b"],
+        stop_patterns=[
+            r"\bwaktu\s*:",
+            r"\btempat\s*:",
+            r"\bagenda\s*:",
+            r"\bkendaraan\s*:",
+            r"\bsurat\s+tugas\s+ini\b",
+        ],
     )
 
     hari = "-"
@@ -124,20 +130,44 @@ def extract_surat_tugas_data(pdf_file):
     waktu = extract_field_block(
         all_lines,
         start_pattern=r"\bwaktu\s*:",
-        stop_patterns=[r"\btempat\s*:", r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b"],
+        stop_patterns=[
+            r"\btempat\s*:",
+            r"\bagenda\s*:",
+            r"\bkendaraan\s*:",
+            r"\bsurat\s+tugas\s+ini\b",
+        ],
     )
 
     # 5. TEMPAT
     tempat = extract_field_block(
         all_lines,
         start_pattern=r"\btempat\s*:",
-        stop_patterns=[r"\bagenda\s*:", r"\bsurat\s+tugas\s+ini\b", r"\bdemikian\b"],
+        stop_patterns=[
+            r"\bagenda\s*:",
+            r"\bkendaraan\s*:",
+            r"\bsurat\s+tugas\s+ini\b",
+            r"\bdemikian\b",
+        ],
     )
 
     # 6. AGENDA
     agenda = extract_field_block(
         all_lines,
         start_pattern=r"\bagenda\s*:",
+        stop_patterns=[
+            r"\bkendaraan\s*:",
+            r"\bsurat\s+tugas\s+ini\b",
+            r"\bdemikian\b",
+            r"\bbiaya\b",
+            r"\bsegala\s+biaya\b",
+            r"\bdibebankan\b",
+        ],
+    )
+
+    # 7. JENIS KENDARAAN
+    kendaraan = extract_field_block(
+        all_lines,
+        start_pattern=r"\bkendaraan\s*:",
         stop_patterns=[
             r"\bsurat\s+tugas\s+ini\b",
             r"\bdemikian\b",
@@ -147,7 +177,7 @@ def extract_surat_tugas_data(pdf_file):
         ],
     )
 
-    # 7. TANGGAL PENETAPAN SURAT
+    # 8. TANGGAL PENETAPAN SURAT
     bulan_indo = (
         r"(?:Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|"
         r"September|Oktober|November|Desember)"
@@ -159,7 +189,7 @@ def extract_surat_tugas_data(pdf_file):
     )
     tanggal_surat = tgl_matches[-1] if tgl_matches else "-"
 
-    # 8. VALIDASI PEMBEBANAN DIPA (lintas halaman)
+    # 9. VALIDASI PEMBEBANAN DIPA (lintas halaman)
     dipa_pattern = re.compile(
         r"dipa.*?ba[\s\.\-]*015.*?kpp\s+pratama\s+jakarta\s+duren\s+sawit",
         re.IGNORECASE,
@@ -178,6 +208,7 @@ def extract_surat_tugas_data(pdf_file):
         "Waktu": waktu,
         "Tempat": tempat,
         "Agenda": agenda,
+        "Jenis Kendaraan": kendaraan,
         "Tanggal Surat": tanggal_surat,
         "Jumlah Orang": jumlah_orang,
         "Pembebanan DIPA": status_dipa,
@@ -239,3 +270,5 @@ if uploaded_files:
             file_name="rekap_surat_tugas.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
+
+```
