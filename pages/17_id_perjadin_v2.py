@@ -11,7 +11,7 @@ def parse_multi_data_kegiatan(raw_text):
     ]
     records = []
 
-    # Cari semua baris yang memuat "ID Kegiatan"
+    # Cari semua baris yang memuat "ID Kegiatan :"
     id_indices = [
         idx
         for idx, line in enumerate(lines)
@@ -22,58 +22,12 @@ def parse_multi_data_kegiatan(raw_text):
         # 1. Extract ID Kegiatan
         id_kegiatan = lines[i].split(":")[-1].strip()
 
-        # Rentang baris untuk 1 blok kegiatan ini
-        end_idx = (
-            id_indices[idx + 1] if idx + 1 < len(id_indices) else len(lines)
-        )
-        block_lines = lines[i + 1 : end_idx]
+        # Rentang baris SEBELUM ID Kegiatan saat ini (dari setelah ID Kegiatan sebelumnya)
+        start_idx = id_indices[idx - 1] + 1 if idx > 0 else 0
+        block_lines = lines[start_idx:i]
         block_text = " ".join(block_lines)
 
-        # 2. Nama Kegiatan (Baris pertama tepat setelah ID Kegiatan)
-        nama_kegiatan = "-"
-        if block_lines:
-            nama_kegiatan = block_lines[0]
-
-        # 3. Deskripsi Sub Kegiatan & Status Kegiatan
-        sub_kegiatan = "-"
-        status_kegiatan = "-"
-
-        for line in block_lines:
-            if (
-                "pelaksanaan tugas" in line.lower()
-                or "tugas dan fungsi" in line.lower()
-            ):
-                # Cari kata kunci status di akhir baris (misal: 'Disetujui' atau 'Baru Diusulkan')
-                match_status = re.search(
-                    r"(Disetujui|Baru Diusulkan|Kegiatan Disetujui)$",
-                    line,
-                    re.IGNORECASE,
-                )
-                if match_status:
-                    status_kegiatan = match_status.group(1).strip()
-                    # Bersihkan teks status dari baris deskripsi sub kegiatan
-                    sub_kegiatan = re.sub(
-                        r"(Disetujui|Baru Diusulkan|Kegiatan Disetujui)$",
-                        "",
-                        line,
-                        flags=re.IGNORECASE,
-                    ).strip()
-                else:
-                    sub_kegiatan = line.strip()
-                break
-
-        # Fallback pencarian status jika tidak berada di baris sub kegiatan
-        if status_kegiatan == "-":
-            for line in block_lines:
-                if line.strip() in [
-                    "Disetujui",
-                    "Baru Diusulkan",
-                    "Kegiatan Disetujui",
-                ]:
-                    status_kegiatan = line.strip()
-                    break
-
-        # 4. Tanggal (Mencari format tanggal Indonesia, contoh "20 Oktober 2026")
+        # 2. Tanggal (Mencari format tanggal Indonesia, contoh "7 Oktober 2026")
         tanggal_str = "-"
         match_tgl = re.search(
             r"(\d{1,2}\s+(?:Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4})",
@@ -83,30 +37,39 @@ def parse_multi_data_kegiatan(raw_text):
         if match_tgl:
             tanggal_str = match_tgl.group(1).strip()
 
-        # 5. Nomor Surat Tugas (ST)
+        # 3. Nomor Surat Tugas (ST) & Indeks Barisnya
         nomor_st = "-"
         no_st_num = "-"
-        match_st = re.search(
-            r"ST-\d+/[A-Z0-9.]+/\d{4}", block_text, re.IGNORECASE
-        )
-        if match_st:
-            nomor_st = match_st.group(0)
-            st_digits = re.search(r"ST-(\d+)", nomor_st, re.IGNORECASE)
-            if st_digits:
-                no_st_num = st_digits.group(1)
+        st_line_idx = None
+
+        for b_idx, line in enumerate(block_lines):
+            match_st = re.search(
+                r"ST-\d+/[A-Z0-9.]+/\d{4}", line, re.IGNORECASE
+            )
+            if match_st:
+                nomor_st = match_st.group(0)
+                st_digits = re.search(r"ST-(\d+)", nomor_st, re.IGNORECASE)
+                if st_digits:
+                    no_st_num = st_digits.group(1)
+                st_line_idx = b_idx
+                break
+
+        # 4. Nama Kegiatan (Baris yang terapit antara Nomor ST dan ID Kegiatan)
+        nama_kegiatan = "-"
+        if st_line_idx is not None and st_line_idx + 1 < len(block_lines):
+            # Menggabungkan baris setelah baris ST hingga tepat sebelum baris ID Kegiatan
+            nama_kegiatan = " ".join(block_lines[st_line_idx + 1 :]).strip()
+        elif block_lines:
+            # Fallback jika baris ST tidak ditemukan, ambil baris terakhir sebelum ID Kegiatan
+            nama_kegiatan = block_lines[-1].strip()
 
         records.append(
             {
                 "No ST": no_st_num,
                 "ID Kegiatan": id_kegiatan,
-                "Deskripsi Sub Kegiatan": sub_kegiatan,
-                "Status": "",  # Dikosongkan sesuai instruksi sebelumnya
-                "Kode": "-",
-                "Jenis SPD": "-",
                 "Nama Kegiatan": nama_kegiatan,
                 "Tanggal": tanggal_str,
                 "Nomor Surat Tugas": nomor_st,
-                "Status Kegiatan": status_kegiatan,  # Kolom Baru
             }
         )
 
@@ -132,11 +95,11 @@ st.write(
 input_text = st.text_area(
     "Paste Teks Mentah di Sini:",
     height=350,
-    placeholder="""ID Kegiatan : 6ad8267b2b...
-Advisory Visit dalam rangka tindak lanjut Surat Permintaan Penjelasan atas Data dan/atau Keterangan (SP2DK)
-(Perjadin Rampung)
-20 Oktober 2026ST-755/KPP.2009/2026NDID:68180834
-Pelaksanaan tugas dan fungsi yang melekat pada jabatan (kurang dari hingga 8 jam)Disetujui""",
+    placeholder="""7 Oktober 2026
+Laporan Tersedia
+ST-716/KPP.2009/2026
+Mengirimkan Berkas Wajib Pajak Pindah ke KPP Madya Jakarta Timur
+ID Kegiatan : 6acc993e2d1a2c6a053a7767""",
 )
 
 if st.button("🚀 Proses dan Generate Excel", type="primary"):
