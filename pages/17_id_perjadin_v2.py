@@ -22,12 +22,15 @@ def parse_multi_data_kegiatan(raw_text):
         # 1. Extract ID Kegiatan
         id_kegiatan = lines[i].split(":")[-1].strip()
 
-        # Rentang baris SEBELUM ID Kegiatan saat ini (dari setelah ID Kegiatan sebelumnya)
-        start_idx = id_indices[idx - 1] + 1 if idx > 0 else 0
-        block_lines = lines[start_idx:i]
+        # 2. Nama Kegiatan (1 baris tepat SEBELUM baris ID Kegiatan)
+        nama_kegiatan = lines[i - 1].strip() if i > 0 else "-"
+
+        # 3. Rentang baris SETELAH ID Kegiatan saat ini (hingga sebelum Nama Kegiatan berikutnya)
+        end_idx = id_indices[idx + 1] - 1 if idx + 1 < len(id_indices) else len(lines)
+        block_lines = lines[i + 1 : end_idx]
         block_text = " ".join(block_lines)
 
-        # 2. Tanggal (Mencari format tanggal Indonesia, contoh "7 Oktober 2026")
+        # 4. Tanggal (Mencari format tanggal Indonesia, contoh "20 November 2026")
         tanggal_str = "-"
         match_tgl = re.search(
             r"(\d{1,2}\s+(?:Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4})",
@@ -37,31 +40,17 @@ def parse_multi_data_kegiatan(raw_text):
         if match_tgl:
             tanggal_str = match_tgl.group(1).strip()
 
-        # 3. Nomor Surat Tugas (ST) & Indeks Barisnya
+        # 5. Nomor Surat Tugas (ST)
         nomor_st = "-"
         no_st_num = "-"
-        st_line_idx = None
-
-        for b_idx, line in enumerate(block_lines):
-            match_st = re.search(
-                r"ST-\d+/[A-Z0-9.]+/\d{4}", line, re.IGNORECASE
-            )
-            if match_st:
-                nomor_st = match_st.group(0)
-                st_digits = re.search(r"ST-(\d+)", nomor_st, re.IGNORECASE)
-                if st_digits:
-                    no_st_num = st_digits.group(1)
-                st_line_idx = b_idx
-                break
-
-        # 4. Nama Kegiatan (Baris yang terapit antara Nomor ST dan ID Kegiatan)
-        nama_kegiatan = "-"
-        if st_line_idx is not None and st_line_idx + 1 < len(block_lines):
-            # Menggabungkan baris setelah baris ST hingga tepat sebelum baris ID Kegiatan
-            nama_kegiatan = " ".join(block_lines[st_line_idx + 1 :]).strip()
-        elif block_lines:
-            # Fallback jika baris ST tidak ditemukan, ambil baris terakhir sebelum ID Kegiatan
-            nama_kegiatan = block_lines[-1].strip()
+        match_st = re.search(
+            r"ST-\d+/[A-Z0-9.]+/\d{4}", block_text, re.IGNORECASE
+        )
+        if match_st:
+            nomor_st = match_st.group(0)
+            st_digits = re.search(r"ST-(\d+)", nomor_st, re.IGNORECASE)
+            if st_digits:
+                no_st_num = st_digits.group(1)
 
         records.append(
             {
@@ -95,11 +84,12 @@ st.write(
 input_text = st.text_area(
     "Paste Teks Mentah di Sini:",
     height=350,
-    placeholder="""7 Oktober 2026
+    placeholder="""Visit 20 Nov Metta dkk
+ID Kegiatan : 6b0e9e5e1471383bbeed81f4
+
+20 November 2026
 Laporan Tersedia
-ST-716/KPP.2009/2026
-Mengirimkan Berkas Wajib Pajak Pindah ke KPP Madya Jakarta Timur
-ID Kegiatan : 6acc993e2d1a2c6a053a7767""",
+ST-856/KPP.2009/2026""",
 )
 
 if st.button("🚀 Proses dan Generate Excel", type="primary"):
