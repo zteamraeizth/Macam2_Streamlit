@@ -258,7 +258,10 @@ if uploaded_files:
 
         with st.expander("🔍 Cek Teks Mentah Hasil Ekstraksi PDF (Debug)"):
             selected_file = st.selectbox("Pilih file untuk diperiksa:", list(debug_texts.keys()))
-            st.text(debug_texts[selected_file] or "[KOSONG - Kemungkinan file scan/gambar atau tidak memiliki lapisan teks]")
+            st.text(
+                debug_texts[selected_file]
+                or "[KOSONG - Kemungkinan file scan/gambar atau tidak memiliki lapisan teks]"
+            )
 
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
@@ -270,5 +273,3 @@ if uploaded_files:
             file_name="rekap_surat_tugas.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-
-```
