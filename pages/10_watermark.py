@@ -91,8 +91,10 @@ if uploaded_files:
                         )
                         wm_page = wm_pdf.pages[0]
 
-                        page.merge_page(wm_page)
+                        # Perbaikan: tambahkan page ke writer terlebih dahulu
                         writer.add_page(page)
+                        # Baru merge watermark ke halaman yang sudah ada di writer
+                        writer.pages[-1].merge_page(wm_page)
 
                     if use_password and pdf_password:
                         writer.encrypt(pdf_password)
