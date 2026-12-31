@@ -6,7 +6,7 @@ import tempfile
 import streamlit as st
 import fitz  # PyMuPDF
 import pytesseract
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 st.set_page_config(page_title="Auto Rename PDF (OCR)", page_icon="📝", layout="wide")
 
@@ -26,12 +26,15 @@ def ekstrak_teks_halaman_1(pdf_bytes: bytes) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page = doc.load_page(0)
     text = page.get_text("text")
-    
+
+    # Jika teks asli kosong/terlalu sedikit (hasil scan), gunakan OCR
     if len(text.strip()) < 50:
         pix = page.get_pixmap(dpi=300)
         img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
-        text = pytesseract.image_to_string(img, config="--psm 6")
-    
+        # Naikkan kontras sedikit agar teks pudar lebih jelas dibaca OCR
+        img = ImageEnhance.Contrast(img).enhance(1.8)
+        text = pytesseract.image_to_string(img, config="--psm 3")
+
     doc.close()
     return text
 
@@ -39,24 +42,38 @@ def parse_data(text: str):
     nama_wp = ""
     nomor_stp = ""
 
+    # 1. Cari Nama Wajib Pajak setelah frasa 'dari Wajib Pajak'
+    # Toleran terhadap spasi, baris baru, dan salah baca tanda titik dua (:, ;, ., atau kosong)
     match_nama = re.search(
-        r"dari\s+Wajib\s+Pajak[\s\S]{0,80}?Nama\s*[:;]\s*([^\n\r]+)",
+        r"(?:dari\s+)?wajib\s+pajak[\s\S]{0,200}?n\s*a\s*m\s*a\s*[:;.\-=]?\s*([^\n\r]+)",
         text,
         re.IGNORECASE
     )
     if match_nama:
-        nama_wp = bersihkan_nama_file(match_nama.group(1))
-        nama_wp = re.sub(r"^[:;\-\s]+", "", nama_wp).strip()
+        kandidat = match_nama.group(1)
+        kandidat = re.sub(r"^[:;.\-=\s]+", "", kandidat).strip()
+        nama_wp = bersihkan_nama_file(kandidat)
 
+    # Fallback Nama WP: jika ada lebih dari 1 baris "Nama", ambil yang kedua (biasanya setelah Wakil/Kuasa)
+    if not nama_wp:
+        semua_nama = re.findall(r"^\s*Nama\s*[:;.\-=]?\s*([^\n\r]+)", text, re.IGNORECASE | re.MULTILINE)
+        if len(semua_nama) >= 2:
+            nama_wp = bersihkan_nama_file(semua_nama[1])
+        elif len(semua_nama) == 1:
+            nama_wp = bersihkan_nama_file(semua_nama[0])
+
+    # 2. Cari Nomor STP (contoh: 00182/107/20/005/20)
+    # Prioritas 1: setelah kata Nomor
     match_nomor = re.search(
-        r"Nomor\s*[:;]\s*([0-9/\-\s]{10,30})",
+        r"No(?:mor)?\s*[:;.\-=]?\s*([0-9][0-9/\-\s]{10,28}[0-9])",
         text,
         re.IGNORECASE
     )
     if match_nomor:
         nomor_stp = re.sub(r"[^0-9]", "", match_nomor.group(1))
     else:
-        match_fallback = re.search(r"\b\d{4,6}/\d{2,4}/\d{2}/\d{2,4}/\d{2}\b", text)
+        # Prioritas 2: cari langsung pola angka dengan garis miring seperti 00182/107/20/005/20
+        match_fallback = re.search(r"\b\d{4,6}\s*/\s*\d{2,4}\s*/\s*\d{2}\s*/\s*\d{2,4}\s*/\s*\d{2}\b", text)
         if match_fallback:
             nomor_stp = re.sub(r"[^0-9]", "", match_fallback.group(0))
 
@@ -79,6 +96,7 @@ if uploaded_files:
         status_text = st.empty()
 
         hasil_tabel = []
+        debug_ocr = []
         ps_lines = [
             "# Script PowerShell untuk merename file PDF secara lokal",
             "# Jalankan perintah ini di dalam folder yang sama dengan file PDF asli Anda.",
@@ -103,6 +121,8 @@ if uploaded_files:
 
                     raw_text = ekstrak_teks_halaman_1(pdf_bytes)
                     nama_wp, nomor_stp = parse_data(raw_text)
+
+                    debug_ocr.append((orig_name, raw_text))
 
                     if nama_wp and nomor_stp:
                         base_new_name = f"{nama_wp} {nomor_stp}"
@@ -170,3 +190,10 @@ if uploaded_files:
 
         st.subheader("💻 Script PowerShell (Klik ikon Copy di pojok kanan atas)")
         st.code(ps_script, language="powershell")
+
+        # Bagian Debug untuk melihat hasil bacaan OCR mentah
+        with st.expander("🔍 Debug: Lihat Teks Mentah Hasil OCR (jika ada yang Gagal Parse)"):
+            for fname, txt in debug_ocr:
+                st.markdown(f"**{fname}**")
+                st.text(txt if txt.strip() else "(Kosong - tidak ada teks terbaca)")
+                st.divider()
