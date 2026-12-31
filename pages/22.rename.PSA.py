@@ -18,7 +18,8 @@ st.write(
 )
 
 def bersihkan_nama_file(teks: str) -> str:
-    teks = re.sub(r'[\\/*?:"<>|]', "", teks)
+    """Hapus karakter terlarang Windows dan simbol noise hasil OCR (termasuk $)."""
+    teks = re.sub(r'[\\/*?:"<>|$#@!%^&+=~`{}\[\];]', "", teks)
     teks = re.sub(r'\s+', " ", teks).strip()
     return teks
 
@@ -54,16 +55,19 @@ def parse_data(text: str):
     )
     if match_nama:
         kandidat = match_nama.group(1)
-        kandidat = re.sub(r"^[:;.\-=\s]+", "", kandidat).strip()
+        # Buang semua karakter selain huruf/angka di awal kalimat (termasuk $, :, -, titik)
+        kandidat = re.sub(r"^[^A-Za-z0-9]+", "", kandidat).strip()
         nama_wp = bersihkan_nama_file(kandidat)
 
     # Fallback Nama WP: jika ada lebih dari 1 baris "Nama", ambil yang kedua
     if not nama_wp:
         semua_nama = re.findall(r"^\s*Nama\s*[:;.\-=]?\s*([^\n\r]+)", text, re.IGNORECASE | re.MULTILINE)
         if len(semua_nama) >= 2:
-            nama_wp = bersihkan_nama_file(semua_nama[1])
+            kandidat = re.sub(r"^[^A-Za-z0-9]+", "", semua_nama[1]).strip()
+            nama_wp = bersihkan_nama_file(kandidat)
         elif len(semua_nama) == 1:
-            nama_wp = bersihkan_nama_file(semua_nama[0])
+            kandidat = re.sub(r"^[^A-Za-z0-9]+", "", semua_nama[0]).strip()
+            nama_wp = bersihkan_nama_file(kandidat)
 
     # 2. Cari Nomor STP (contoh: 00182/107/20/005/20)
     match_nomor = re.search(
@@ -118,11 +122,9 @@ def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
         txt = pytesseract.image_to_string(img_rot, config="--psm 3")
         nama, nomor = parse_data(txt)
 
-        # Jika ketemu keduanya, langsung pakai!
         if nama and nomor:
             return txt, nama, nomor, f"Auto-Rotate {sudut}°"
 
-        # Jika lebih baik dari hasil sebelumnya (ketemu salah satu), simpan
         if (nama or nomor) and not (nama_terbaik or nomor_terbaik):
             text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik = txt, nama, nomor, f"Auto-Rotate {sudut}°"
 
