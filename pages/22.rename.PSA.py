@@ -9,26 +9,17 @@ import pytesseract
 from PIL import Image, ImageEnhance
 from pypdf import PdfReader, PdfWriter
 
-st.set_page_config(page_title="PDF Tools: Rename & Rotate", page_icon="📄", layout="wide")
+st.set_page_config(page_title="Auto Rotate & Rename PDF", page_icon="📄", layout="wide")
 
-st.title("📄 PDF Tools: Auto Rename (OCR) & Batch Rotate")
+# Inisialisasi key dinamis untuk tombol Clear
+if "uploader_key" not in st.session_state:
+    st.session_state["uploader_key"] = 0
 
-# Inisialisasi key dinamis untuk reset file_uploader
-if "rename_uploader_key" not in st.session_state:
-    st.session_state["rename_uploader_key"] = 0
-if "rotate_uploader_key" not in st.session_state:
-    st.session_state["rotate_uploader_key"] = 0
-
-def clear_rename():
-    st.session_state["rename_uploader_key"] += 1
-
-def clear_rotate():
-    st.session_state["rotate_uploader_key"] += 1
-
-tab_rename, tab_rotate = st.tabs(["📝 Auto Rename (OCR)", "🔄 Batch Rotate PDF"])
+def clear_all():
+    st.session_state["uploader_key"] += 1
 
 # ==============================================================================
-# FUNGSI BANTUAN TAB RENAME
+# FUNGSI BANTUAN
 # ==============================================================================
 def bersihkan_nama_file(teks: str) -> str:
     """Hapus karakter terlarang Windows dan simbol noise hasil OCR (termasuk $)."""
@@ -94,7 +85,32 @@ def parse_data(text: str):
 
     return nama_wp, nomor_stp
 
+def rotate_pdf_bytes(pdf_bytes: bytes, angle: int, halaman_target: str) -> bytes:
+    """Merotasi file PDF sesuai sudut dan halaman target."""
+    if angle == 0:
+        return pdf_bytes
+
+    reader = PdfReader(io.BytesIO(pdf_bytes), strict=False)
+    if reader.is_encrypted and reader.decrypt("") == 0:
+        raise ValueError("PDF terkunci password.")
+
+    writer = PdfWriter()
+    for page_num, page in enumerate(reader.pages, start=1):
+        if halaman_target == "Semua halaman":
+            page.rotate(angle)
+        elif halaman_target == "Hanya halaman ganjil" and page_num % 2 != 0:
+            page.rotate(angle)
+        elif halaman_target == "Hanya halaman genap" and page_num % 2 == 0:
+            page.rotate(angle)
+        writer.add_page(page)
+
+    output = io.BytesIO()
+    writer.write(output)
+    output.seek(0)
+    return output.read()
+
 def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
+    """Membaca halaman pertama. Jika terbalik/miring, otomatis coba putar 180°, 90°, 270° saat OCR."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page = doc.load_page(0)
     text = page.get_text("text")
@@ -124,10 +140,10 @@ def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
         nama, nomor = parse_data(txt)
 
         if nama and nomor:
-            return txt, nama, nomor, f"Auto-Rotate {sudut}°"
+            return txt, nama, nomor, f"Auto-OCR {sudut}°"
 
         if (nama or nomor) and not (nama_terbaik or nomor_terbaik):
-            text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik = txt, nama, nomor, f"Auto-Rotate {sudut}°"
+            text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik = txt, nama, nomor, f"Auto-OCR {sudut}°"
 
     return text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik
 
@@ -135,255 +151,171 @@ def escape_ps(teks: str) -> str:
     return teks.replace("'", "''")
 
 # ==============================================================================
-# TAB 1: AUTO RENAME PDF (OCR)
+# UI UTAMA (1 HALAMAN - 2 PROSES SEKALIGUS)
 # ==============================================================================
-with tab_rename:
-    col_title1, col_clear1 = st.columns([4, 1])
-    with col_title1:
-        st.subheader("Auto Rename PDF - Wajib Pajak & Nomor STP")
-    with col_clear1:
-        st.button("🗑️ Clear Rename", on_click=clear_rename, use_container_width=True, key="btn_clear_rename")
+col_title, col_clear = st.columns([4, 1])
+with col_title:
+    st.title("📄 Auto Rotate & Rename PDF (OCR)")
+with col_clear:
+    st.write("")
+    st.button("🗑️ Clear / Reset", on_click=clear_all, use_container_width=True)
 
-    st.write(
-        "Upload banyak file PDF. Program akan otomatis mendeteksi orientasi halaman pertama, "
-        "mengambil **Nama Wajib Pajak** dan **Nomor STP** (tanpa `/`), lalu menghasilkan "
-        "**ZIP PDF yang sudah di-rename** dan **script PowerShell siap copy-paste**."
+st.write(
+    "Upload banyak file PDF. Dalam **satu kali klik**, setiap file akan **di-rotate** terlebih dahulu "
+    "(jika dipilih), lalu **dibaca OCR halaman pertamanya** untuk di-rename dengan format "
+    "`NAMA WAJIB PAJAK NOMORSTP.pdf`."
+)
+
+# Pengaturan Rotate
+col1, col2 = st.columns(2)
+with col1:
+    arah_rotasi = st.selectbox(
+        "Arah Rotasi PDF",
+        options=[
+            "Tidak Rotate (0°)",
+            "Putar Kanan (90° searah jarum jam)",
+            "Putar Kiri (90° berlawanan jarum jam)",
+            "Putar Balik (180°)"
+        ]
+    )
+with col2:
+    halaman_target = st.selectbox(
+        "Terapkan Rotasi pada Halaman",
+        options=["Semua halaman", "Hanya halaman ganjil", "Hanya halaman genap"]
     )
 
-    uploaded_rename = st.file_uploader(
-        "Pilih file PDF untuk di-rename",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key=f"uploader_rename_{st.session_state['rename_uploader_key']}"
-    )
+if "Tidak Rotate" in arah_rotasi:
+    angle = 0
+elif "Kanan" in arah_rotasi:
+    angle = 90
+elif "Kiri" in arah_rotasi:
+    angle = -90
+else:
+    angle = 180
 
-    if uploaded_rename:
-        st.info(f"**{len(uploaded_rename)} file PDF** siap diproses.")
+# Upload File
+uploaded_files = st.file_uploader(
+    "Pilih file PDF (bisa banyak file sekaligus)",
+    type=["pdf"],
+    accept_multiple_files=True,
+    key=f"uploader_{st.session_state['uploader_key']}"
+)
 
-        if st.button("🚀 Ekstrak & Siapkan Hasil Rename", type="primary", key="btn_rename"):
-            progress_bar = st.progress(0)
-            status_text = st.empty()
+if uploaded_files:
+    st.info(f"**{len(uploaded_files)} file PDF** siap diproses (Rotasi: **{arah_rotasi}**).")
 
-            hasil_tabel = []
-            debug_ocr = []
-            ps_lines = [
-                "# Script PowerShell untuk merename file PDF secara lokal",
-                "# Jalankan perintah ini di dalam folder yang sama dengan file PDF asli Anda.",
-                ""
-            ]
+    if st.button("🚀 Proses Rotate & Rename", type="primary"):
+        progress_bar = st.progress(0)
+        status_text = st.empty()
 
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_zip:
-                zip_path = tmp_zip.name
+        hasil_tabel = []
+        debug_ocr = []
+        ps_lines = [
+            "# Script PowerShell untuk merename file PDF secara lokal",
+            "# Jalankan perintah ini di dalam folder yang sama dengan file PDF asli Anda.",
+            ""
+        ]
 
-            nama_terpakai = {}
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_zip:
+            zip_path = tmp_zip.name
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-                total = len(uploaded_rename)
+        nama_terpakai = {}
 
-                for idx, uploaded_file in enumerate(uploaded_rename):
-                    orig_name = uploaded_file.name
-                    status_text.text(f"Memproses ({idx + 1}/{total}): {orig_name}")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            total = len(uploaded_files)
 
-                    try:
-                        uploaded_file.seek(0)
-                        pdf_bytes = uploaded_file.read()
+            for idx, uploaded_file in enumerate(uploaded_files):
+                orig_name = uploaded_file.name
+                status_text.text(f"Memproses ({idx + 1}/{total}): {orig_name}")
 
-                        raw_text, nama_wp, nomor_stp, metode = ekstrak_dan_parse_halaman_1(pdf_bytes)
-                        debug_ocr.append((orig_name, metode, raw_text))
+                try:
+                    uploaded_file.seek(0)
+                    pdf_bytes = uploaded_file.read()
 
-                        if nama_wp and nomor_stp:
-                            base_new_name = f"{nama_wp} {nomor_stp}"
-                            status = "Berhasil"
-                        elif nama_wp or nomor_stp:
-                            base_new_name = f"{nama_wp or 'TANPA_NAMA'} {nomor_stp or 'TANPA_NO'}"
-                            status = "Sebagian"
-                        else:
-                            base_new_name = os.path.splitext(orig_name)[0]
-                            status = "Gagal Parse"
+                    # PROSES 1: ROTATE PDF (jika angle != 0)
+                    processed_bytes = rotate_pdf_bytes(pdf_bytes, angle, halaman_target)
 
-                        new_name = f"{base_new_name}.pdf"
-                        if new_name.lower() in nama_terpakai:
-                            nama_terpakai[new_name.lower()] += 1
-                            new_name = f"{base_new_name}_{nama_terpakai[new_name.lower()]}.pdf"
-                        else:
-                            nama_terpakai[new_name.lower()] = 1
+                    # PROSES 2: OCR & RENAME (membaca dari hasil rotate)
+                    raw_text, nama_wp, nomor_stp, metode = ekstrak_dan_parse_halaman_1(processed_bytes)
+                    debug_ocr.append((orig_name, metode, raw_text))
 
-                        zip_file.writestr(new_name, pdf_bytes)
+                    if nama_wp and nomor_stp:
+                        base_new_name = f"{nama_wp} {nomor_stp}"
+                        status = "Berhasil"
+                    elif nama_wp or nomor_stp:
+                        base_new_name = f"{nama_wp or 'TANPA_NAMA'} {nomor_stp or 'TANPA_NO'}"
+                        status = "Sebagian"
+                    else:
+                        base_new_name = os.path.splitext(orig_name)[0]
+                        status = "Gagal Parse"
 
-                        if orig_name != new_name:
-                            ps_lines.append(
-                                f"if (Test-Path -LiteralPath '{escape_ps(orig_name)}') {{ "
-                                f"Rename-Item -LiteralPath '{escape_ps(orig_name)}' -NewName '{escape_ps(new_name)}' "
-                                f"}} else {{ Write-Warning 'File tidak ditemukan: {escape_ps(orig_name)}' }}"
-                            )
+                    new_name = f"{base_new_name}.pdf"
+                    if new_name.lower() in nama_terpakai:
+                        nama_terpakai[new_name.lower()] += 1
+                        new_name = f"{base_new_name}_{nama_terpakai[new_name.lower()]}.pdf"
+                    else:
+                        nama_terpakai[new_name.lower()] = 1
 
-                        hasil_tabel.append({
-                            "Nama Asli": orig_name,
-                            "Nama Wajib Pajak": nama_wp,
-                            "Nomor STP": nomor_stp,
-                            "Nama Baru": new_name,
-                            "Orientasi/Metode": metode,
-                            "Status": status
-                        })
+                    # Masukkan PDF yang sudah di-rotate & di-rename ke ZIP
+                    zip_file.writestr(new_name, processed_bytes)
 
-                    except Exception as e:
-                        hasil_tabel.append({
-                            "Nama Asli": orig_name,
-                            "Nama Wajib Pajak": "",
-                            "Nomor STP": "",
-                            "Nama Baru": orig_name,
-                            "Orientasi/Metode": "-",
-                            "Status": f"Error: {e}"
-                        })
+                    # Tambahkan perintah rename ke script PowerShell
+                    if orig_name != new_name:
+                        ps_lines.append(
+                            f"if (Test-Path -LiteralPath '{escape_ps(orig_name)}') {{ "
+                            f"Rename-Item -LiteralPath '{escape_ps(orig_name)}' -NewName '{escape_ps(new_name)}' "
+                            f"}} else {{ Write-Warning 'File tidak ditemukan: {escape_ps(orig_name)}' }}"
+                        )
 
-                    progress_bar.progress((idx + 1) / total)
+                    hasil_tabel.append({
+                        "Nama Asli": orig_name,
+                        "Rotasi": arah_rotasi,
+                        "Nama Wajib Pajak": nama_wp,
+                        "Nomor STP": nomor_stp,
+                        "Nama Baru": new_name,
+                        "Metode OCR": metode,
+                        "Status": status
+                    })
 
-            status_text.success(f"Selesai memproses {total} file!")
+                    del pdf_bytes, processed_bytes
 
-            st.subheader("📊 Preview Hasil Ekstraksi")
-            st.dataframe(hasil_tabel, use_container_width=True)
+                except Exception as e:
+                    hasil_tabel.append({
+                        "Nama Asli": orig_name,
+                        "Rotasi": arah_rotasi,
+                        "Nama Wajib Pajak": "",
+                        "Nomor STP": "",
+                        "Nama Baru": orig_name,
+                        "Metode OCR": "-",
+                        "Status": f"Error: {e}"
+                    })
 
-            with open(zip_path, "rb") as f:
-                zip_bytes = f.read()
+                progress_bar.progress((idx + 1) / total)
 
-            ps_script = "\n".join(ps_lines)
+        status_text.success(f"Selesai memproses {total} file!")
 
-            st.subheader("⬇️ Output Hasil")
-            st.download_button(
-                label="📦 Download Semua PDF (ZIP Sudah Di-rename)",
-                data=zip_bytes,
-                file_name="pdf_renamed.zip",
-                mime="application/zip",
-                type="primary",
-                key="dl_rename_zip"
-            )
+        st.subheader("📊 Preview Hasil Proses")
+        st.dataframe(hasil_tabel, use_container_width=True)
 
-            st.subheader("💻 Script PowerShell (Klik ikon Copy di pojok kanan atas)")
-            st.code(ps_script, language="powershell")
+        with open(zip_path, "rb") as f:
+            zip_bytes = f.read()
 
-            with st.expander("🔍 Debug: Lihat Teks Mentah Hasil OCR"):
-                for fname, metode, txt in debug_ocr:
-                    st.markdown(f"**{fname}** — *{metode}*")
-                    st.text(txt if txt.strip() else "(Kosong - tidak ada teks terbaca)")
-                    st.divider()
+        ps_script = "\n".join(ps_lines)
 
-# ==============================================================================
-# TAB 2: BATCH ROTATE PDF
-# ==============================================================================
-with tab_rotate:
-    col_title2, col_clear2 = st.columns([4, 1])
-    with col_title2:
-        st.subheader("Auto Rotate Banyak File PDF")
-    with col_clear2:
-        st.button("🗑️ Clear Rotate", on_click=clear_rotate, use_container_width=True, key="btn_clear_rotate")
-
-    st.write("Versi stabil: melewati file yang rusak/terkunci secara otomatis tanpa menghentikan proses.")
-
-    uploaded_rotate = st.file_uploader(
-        "Pilih file PDF untuk di-rotate",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key=f"uploader_rotate_{st.session_state['rotate_uploader_key']}"
-    )
-
-    col1, col2 = st.columns(2)
-    with col1:
-        arah_rotasi = st.selectbox(
-            "Arah Rotasi",
-            options=[
-                "Tidak Rotate (0°)",
-                "Putar Kanan (90° searah jarum jam)",
-                "Putar Kiri (90° berlawanan jarum jam)",
-                "Putar Balik (180°)"
-            ],
-            key="arah_rotasi"
+        st.subheader("⬇️ Output Hasil")
+        st.download_button(
+            label="📦 Download Semua PDF (ZIP Sudah Di-rotate & Di-rename)",
+            data=zip_bytes,
+            file_name="pdf_rotated_renamed.zip",
+            mime="application/zip",
+            type="primary"
         )
 
-    with col2:
-        halaman_target = st.selectbox(
-            "Terapkan pada halaman",
-            options=["Semua halaman", "Hanya halaman ganjil", "Hanya halaman genap"],
-            key="halaman_target"
-        )
+        st.subheader("💻 Script PowerShell (Klik ikon Copy di pojok kanan atas)")
+        st.code(ps_script, language="powershell")
 
-    if "Tidak Rotate" in arah_rotasi:
-        angle = 0
-    elif "Kanan" in arah_rotasi:
-        angle = 90
-    elif "Kiri" in arah_rotasi:
-        angle = -90
-    else:
-        angle = 180
-
-    if uploaded_rotate:
-        st.info(f"**{len(uploaded_rotate)} file PDF** siap diproses.")
-
-        if st.button("🔄 Proses Rotate & Buat ZIP", type="primary", key="btn_rotate"):
-            progress_bar = st.progress(0)
-            status_text = st.empty()
-
-            berhasil = []
-            gagal = []
-
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_zip:
-                zip_path = tmp_zip.name
-
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-                total_files = len(uploaded_rotate)
-
-                for idx, uploaded_file in enumerate(uploaded_rotate):
-                    status_text.text(f"Memproses: {uploaded_file.name} ({idx + 1}/{total_files})")
-
-                    try:
-                        uploaded_file.seek(0)
-                        reader = PdfReader(uploaded_file, strict=False)
-
-                        if reader.is_encrypted and reader.decrypt("") == 0:
-                            raise ValueError("PDF terkunci password.")
-
-                        writer = PdfWriter()
-                        for page_num, page in enumerate(reader.pages, start=1):
-                            if angle != 0:
-                                if halaman_target == "Semua halaman":
-                                    page.rotate(angle)
-                                elif halaman_target == "Hanya halaman ganjil" and page_num % 2 != 0:
-                                    page.rotate(angle)
-                                elif halaman_target == "Hanya halaman genap" and page_num % 2 == 0:
-                                    page.rotate(angle)
-                            writer.add_page(page)
-
-                        pdf_output = io.BytesIO()
-                        writer.write(pdf_output)
-                        pdf_output.seek(0)
-
-                        prefix = "rotated_" if angle != 0 else ""
-                        output_name = f"{prefix}{uploaded_file.name}"
-                        zip_file.writestr(output_name, pdf_output.read())
-                        berhasil.append(uploaded_file.name)
-
-                        del reader, writer, pdf_output
-
-                    except Exception as e:
-                        gagal.append(f"{uploaded_file.name} -> Alasan: {e}")
-
-                    progress_bar.progress((idx + 1) / total_files)
-
-            status_text.success(f"Selesai! Berhasil: {len(berhasil)} file | Gagal: {len(gagal)} file.")
-
-            if gagal:
-                with st.expander(f"⚠️ Lihat {len(gagal)} file yang gagal diproses"):
-                    for item in gagal:
-                        st.write(f"- {item}")
-
-            if berhasil:
-                with open(zip_path, "rb") as f:
-                    zip_bytes = f.read()
-
-                st.download_button(
-                    label=f"⬇️ Download {len(berhasil)} PDF (ZIP)",
-                    data=zip_bytes,
-                    file_name="hasil_rotate_pdf.zip",
-                    mime="application/zip",
-                    type="primary",
-                    key="dl_rotate_zip"
-                )
+        with st.expander("🔍 Debug: Lihat Teks Mentah Hasil OCR"):
+            for fname, metode, txt in debug_ocr:
+                st.markdown(f"**{fname}** — *{metode}*")
+                st.text(txt if txt.strip() else "(Kosong - tidak ada teks terbaca)")
+                st.divider()
