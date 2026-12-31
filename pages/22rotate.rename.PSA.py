@@ -70,18 +70,21 @@ def parse_data(text: str):
             kandidat = re.sub(r"^[^A-Za-z0-9]+", "", semua_nama[0]).strip()
             nama_wp = bersihkan_nama_file(kandidat)
 
-    # 2. Cari Nomor STP (contoh: 00182/107/20/005/20)
+    # 2. Cari Nomor STP (alfanumerik, contoh: 00182/107/20/005/20 atau mengandung CT)
     match_nomor = re.search(
-        r"No(?:mor)?\s*[:;.\-=]?\s*([0-9][0-9/\-\s]{10,28}[0-9])",
+        r"No(?:mor)?\s*[:;.\-=]?\s*([A-Za-z0-9][A-Za-z0-9/\-\s]{10,28}[A-Za-z0-9])",
         text,
         re.IGNORECASE
     )
     if match_nomor:
-        nomor_stp = re.sub(r"[^0-9]", "", match_nomor.group(1))
+        nomor_stp = re.sub(r"[^A-Za-z0-9]", "", match_nomor.group(1)).upper()
     else:
-        match_fallback = re.search(r"\b\d{4,6}\s*/\s*\d{2,4}\s*/\s*\d{2}\s*/\s*\d{2,4}\s*/\s*\d{2}\b", text)
+        match_fallback = re.search(
+            r"\b[A-Za-z0-9]{2,6}\s*/\s*[A-Za-z0-9]{2,4}\s*/\s*[A-Za-z0-9]{2}\s*/\s*[A-Za-z0-9]{2,4}\s*/\s*[A-Za-z0-9]{2}\b",
+            text
+        )
         if match_fallback:
-            nomor_stp = re.sub(r"[^0-9]", "", match_fallback.group(0))
+            nomor_stp = re.sub(r"[^A-Za-z0-9]", "", match_fallback.group(0)).upper()
 
     return nama_wp, nomor_stp
 
