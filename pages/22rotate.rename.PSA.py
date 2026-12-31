@@ -46,6 +46,11 @@ def putar_otomatis_osd(img: Image.Image) -> Image.Image:
         pass
     return img
 
+def cocok_perihal_permohonan(text: str) -> bool:
+    """Cek apakah teks halaman mengandung frasa 'Permohonan Pengurangan atau Penghapusan Sanksi Administratif'."""
+    pola = r"permohonan\s+pengurangan\s+(?:atau\s+)?penghapusan\s+sanksi\s+administratif"
+    return bool(re.search(pola, text, re.IGNORECASE))
+
 def parse_data(text: str):
     nama_wp = ""
     nomor_stp = ""
@@ -112,21 +117,15 @@ def rotate_pdf_bytes(pdf_bytes: bytes, angle: int, halaman_target: str) -> bytes
     output.seek(0)
     return output.read()
 
-def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
-    """Membaca halaman pertama. Jika terbalik/miring, otomatis coba putar 180°, 90°, 270° saat OCR."""
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    page = doc.load_page(0)
+def baca_teks_halaman(page):
+    """Membaca teks asli atau OCR (dengan auto-orientasi OSD dan rotasi 180/90/270)."""
     text = page.get_text("text")
-
     if len(text.strip()) >= 50:
         nama_wp, nomor_stp = parse_data(text)
-        if nama_wp or nomor_stp:
-            doc.close()
+        if cocok_perihal_permohonan(text) or nama_wp or nomor_stp:
             return text, nama_wp, nomor_stp, "Teks Asli"
 
     pix = page.get_pixmap(dpi=300)
-    doc.close()
-
     base_img = proses_gambar_ocr(Image.open(io.BytesIO(pix.tobytes("png"))))
 
     img_osd = putar_otomatis_osd(base_img)
@@ -134,7 +133,7 @@ def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
     nama_terbaik, nomor_terbaik = parse_data(text_terbaik)
     sudut_terbaik = "OSD Auto"
 
-    if nama_terbaik and nomor_terbaik:
+    if cocok_perihal_permohonan(text_terbaik) and nama_terbaik and nomor_terbaik:
         return text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik
 
     for sudut in [180, 90, 270]:
@@ -142,13 +141,50 @@ def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
         txt = pytesseract.image_to_string(img_rot, config="--psm 3")
         nama, nomor = parse_data(txt)
 
-        if nama and nomor:
+        if cocok_perihal_permohonan(txt) and nama and nomor:
             return txt, nama, nomor, f"Auto-OCR {sudut}°"
 
-        if (nama or nomor) and not (nama_terbaik or nomor_terbaik):
+        # Simpan kandidat terbaik sementara jika perihal atau data ada yang cocok
+        skor_baru = (2 if cocok_perihal_permohonan(txt) else 0) + (1 if nama else 0) + (1 if nomor else 0)
+        skor_lama = (2 if cocok_perihal_permohonan(text_terbaik) else 0) + (1 if nama_terbaik else 0) + (1 if nomor_terbaik else 0)
+
+        if skor_baru > skor_lama:
             text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik = txt, nama, nomor, f"Auto-OCR {sudut}°"
 
     return text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik
+
+def ekstrak_dan_parse_semua_halaman(pdf_bytes: bytes):
+    """
+    Memindai semua halaman PDF untuk mencari halaman dengan perihal
+    'Permohonan Pengurangan atau Penghapusan Sanksi Administratif'.
+    Jika tidak ketemu, akan menggunakan hasil parsing terbaik dari halaman lain.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    total_halaman = len(doc)
+
+    kandidat_terbaik = ("", "", "", "Gagal Parse")
+    skor_terbaik = -1
+
+    for i in range(total_halaman):
+        page = doc.load_page(i)
+        txt, nama, nomor, metode = baca_teks_halaman(page)
+        ketemu_perihal = cocok_perihal_permohonan(txt)
+        label_metode = f"Hal {i + 1} ({metode})"
+
+        # Prioritas utama: ketemu perihal permohonan DAN nama & nomor lengkap
+        if ketemu_perihal and nama and nomor:
+            doc.close()
+            return txt, nama, nomor, f"{label_metode} [Perihal Cocok]"
+
+        # Hitung skor jika belum memenuhi prioritas utama
+        skor = (10 if ketemu_perihal else 0) + (2 if nama else 0) + (2 if nomor else 0)
+        if skor > skor_terbaik:
+            skor_terbaik = skor
+            tag_perihal = " [Perihal Cocok]" if ketemu_perihal else ""
+            kandidat_terbaik = (txt, nama, nomor, f"{label_metode}{tag_perihal}")
+
+    doc.close()
+    return kandidat_terbaik
 
 def escape_ps(teks: str) -> str:
     return teks.replace("'", "''")
@@ -165,7 +201,8 @@ with col_clear:
 
 st.write(
     "Upload banyak file PDF. Dalam **satu kali klik**, setiap file akan **di-rotate** terlebih dahulu "
-    "(jika dipilih), lalu **dibaca OCR halaman pertamanya** untuk di-rename dengan format "
+    "(jika dipilih), lalu **dipindai seluruh halamannya** untuk mencari surat dengan perihal "
+    "*Permohonan Pengurangan atau Penghapusan Sanksi Administratif* dan di-rename menjadi "
     "`NAMA WAJIB PAJAK NOMORSTP.pdf`."
 )
 
@@ -238,8 +275,8 @@ if uploaded_files:
                     # PROSES 1: ROTATE PDF (jika angle != 0)
                     processed_bytes = rotate_pdf_bytes(pdf_bytes, angle, halaman_target)
 
-                    # PROSES 2: OCR & RENAME (membaca dari hasil rotate)
-                    raw_text, nama_wp, nomor_stp, metode = ekstrak_dan_parse_halaman_1(processed_bytes)
+                    # PROSES 2: SCAN SEMUA HALAMAN, OCR & RENAME
+                    raw_text, nama_wp, nomor_stp, metode = ekstrak_dan_parse_semua_halaman(processed_bytes)
                     debug_ocr.append((orig_name, metode, raw_text))
 
                     if nama_wp and nomor_stp:
@@ -276,7 +313,7 @@ if uploaded_files:
                         "Nama Wajib Pajak": nama_wp,
                         "Nomor STP": nomor_stp,
                         "Nama Baru": new_name,
-                        "Metode OCR": metode,
+                        "Metode & Halaman": metode,
                         "Status": status
                     })
 
@@ -289,7 +326,7 @@ if uploaded_files:
                         "Nama Wajib Pajak": "",
                         "Nomor STP": "",
                         "Nama Baru": orig_name,
-                        "Metode OCR": "-",
+                        "Metode & Halaman": "-",
                         "Status": f"Error: {e}"
                     })
 
