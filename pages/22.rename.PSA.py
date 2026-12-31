@@ -12,8 +12,8 @@ st.set_page_config(page_title="Auto Rename PDF (OCR)", page_icon="📝", layout=
 
 st.title("📝 Auto Rename PDF - Wajib Pajak & Nomor STP")
 st.write(
-    "Upload banyak file PDF. Program akan membaca **halaman pertama** menggunakan OCR, "
-    "mengambil **Nama Wajib Pajak** (di bawah *dari Wajib Pajak*) dan **Nomor STP** (tanpa tanda `/`), "
+    "Upload banyak file PDF. Program akan otomatis mendeteksi jika halaman **terbalik/miring (90°/180°/270°)**, "
+    "membaca **halaman pertama** menggunakan OCR, mengambil **Nama Wajib Pajak** dan **Nomor STP** (tanpa `/`), "
     "lalu menghasilkan **ZIP berisi PDF yang sudah di-rename** dan **script PowerShell siap copy-paste**."
 )
 
@@ -22,28 +22,31 @@ def bersihkan_nama_file(teks: str) -> str:
     teks = re.sub(r'\s+', " ", teks).strip()
     return teks
 
-def ekstrak_teks_halaman_1(pdf_bytes: bytes) -> str:
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    page = doc.load_page(0)
-    text = page.get_text("text")
+def proses_gambar_ocr(img: Image.Image) -> Image.Image:
+    """Konversi ke grayscale dan naikkan kontras agar teks scan lebih tajam."""
+    img = img.convert("L")
+    img = ImageEnhance.Contrast(img).enhance(1.8)
+    return img
 
-    # Jika teks asli kosong/terlalu sedikit (hasil scan), gunakan OCR
-    if len(text.strip()) < 50:
-        pix = page.get_pixmap(dpi=300)
-        img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
-        # Naikkan kontras sedikit agar teks pudar lebih jelas dibaca OCR
-        img = ImageEnhance.Contrast(img).enhance(1.8)
-        text = pytesseract.image_to_string(img, config="--psm 3")
-
-    doc.close()
-    return text
+def putar_otomatis_osd(img: Image.Image) -> Image.Image:
+    """Deteksi orientasi otomatis menggunakan Tesseract OSD."""
+    try:
+        osd = pytesseract.image_to_osd(img)
+        match = re.search(r"Rotate:\s*(\d+)", osd)
+        if match:
+            angle = int(match.group(1))
+            if angle in (90, 180, 270):
+                # PIL rotate berlawanan arah jarum jam, jadi pakai -angle
+                return img.rotate(-angle, expand=True)
+    except Exception:
+        pass
+    return img
 
 def parse_data(text: str):
     nama_wp = ""
     nomor_stp = ""
 
     # 1. Cari Nama Wajib Pajak setelah frasa 'dari Wajib Pajak'
-    # Toleran terhadap spasi, baris baru, dan salah baca tanda titik dua (:, ;, ., atau kosong)
     match_nama = re.search(
         r"(?:dari\s+)?wajib\s+pajak[\s\S]{0,200}?n\s*a\s*m\s*a\s*[:;.\-=]?\s*([^\n\r]+)",
         text,
@@ -54,7 +57,7 @@ def parse_data(text: str):
         kandidat = re.sub(r"^[:;.\-=\s]+", "", kandidat).strip()
         nama_wp = bersihkan_nama_file(kandidat)
 
-    # Fallback Nama WP: jika ada lebih dari 1 baris "Nama", ambil yang kedua (biasanya setelah Wakil/Kuasa)
+    # Fallback Nama WP: jika ada lebih dari 1 baris "Nama", ambil yang kedua
     if not nama_wp:
         semua_nama = re.findall(r"^\s*Nama\s*[:;.\-=]?\s*([^\n\r]+)", text, re.IGNORECASE | re.MULTILINE)
         if len(semua_nama) >= 2:
@@ -63,7 +66,6 @@ def parse_data(text: str):
             nama_wp = bersihkan_nama_file(semua_nama[0])
 
     # 2. Cari Nomor STP (contoh: 00182/107/20/005/20)
-    # Prioritas 1: setelah kata Nomor
     match_nomor = re.search(
         r"No(?:mor)?\s*[:;.\-=]?\s*([0-9][0-9/\-\s]{10,28}[0-9])",
         text,
@@ -72,16 +74,64 @@ def parse_data(text: str):
     if match_nomor:
         nomor_stp = re.sub(r"[^0-9]", "", match_nomor.group(1))
     else:
-        # Prioritas 2: cari langsung pola angka dengan garis miring seperti 00182/107/20/005/20
         match_fallback = re.search(r"\b\d{4,6}\s*/\s*\d{2,4}\s*/\s*\d{2}\s*/\s*\d{2,4}\s*/\s*\d{2}\b", text)
         if match_fallback:
             nomor_stp = re.sub(r"[^0-9]", "", match_fallback.group(0))
 
     return nama_wp, nomor_stp
 
+def ekstrak_dan_parse_halaman_1(pdf_bytes: bytes):
+    """
+    Membaca halaman pertama.
+    Jika hasil OCR masih belum menemukan Nama/Nomor (misal halaman terbalik),
+    otomatis mencoba putar 180°, 90°, dan 270°.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    page = doc.load_page(0)
+    text = page.get_text("text")
+
+    # 1. Cek jika PDF sudah berisi teks asli (bukan scan)
+    if len(text.strip()) >= 50:
+        nama_wp, nomor_stp = parse_data(text)
+        if nama_wp or nomor_stp:
+            doc.close()
+            return text, nama_wp, nomor_stp, "Teks Asli"
+
+    # 2. Jika hasil scan/gambar, render halaman 1 ke gambar
+    pix = page.get_pixmap(dpi=300)
+    doc.close()
+
+    base_img = proses_gambar_ocr(Image.open(io.BytesIO(pix.tobytes("png"))))
+
+    # Coba deteksi orientasi otomatis dulu (OSD)
+    img_osd = putar_otomatis_osd(base_img)
+    text_terbaik = pytesseract.image_to_string(img_osd, config="--psm 3")
+    nama_terbaik, nomor_terbaik = parse_data(text_terbaik)
+    sudut_terbaik = "OSD Auto"
+
+    if nama_terbaik and nomor_terbaik:
+        return text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik
+
+    # 3. Pengaman tambahan: Jika OSD meleset, coba putar manual 180°, 90°, 270°
+    for sudut in [180, 90, 270]:
+        img_rot = base_img.rotate(sudut, expand=True)
+        txt = pytesseract.image_to_string(img_rot, config="--psm 3")
+        nama, nomor = parse_data(txt)
+
+        # Jika ketemu keduanya, langsung pakai!
+        if nama and nomor:
+            return txt, nama, nomor, f"Auto-Rotate {sudut}°"
+
+        # Jika lebih baik dari hasil sebelumnya (ketemu salah satu), simpan
+        if (nama or nomor) and not (nama_terbaik or nomor_terbaik):
+            text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik = txt, nama, nomor, f"Auto-Rotate {sudut}°"
+
+    return text_terbaik, nama_terbaik, nomor_terbaik, sudut_terbaik
+
 def escape_ps(teks: str) -> str:
     return teks.replace("'", "''")
 
+# ================= UI STREAMLIT =================
 uploaded_files = st.file_uploader(
     "Pilih file PDF (bisa banyak file sekaligus)",
     type=["pdf"],
@@ -119,10 +169,8 @@ if uploaded_files:
                     uploaded_file.seek(0)
                     pdf_bytes = uploaded_file.read()
 
-                    raw_text = ekstrak_teks_halaman_1(pdf_bytes)
-                    nama_wp, nomor_stp = parse_data(raw_text)
-
-                    debug_ocr.append((orig_name, raw_text))
+                    raw_text, nama_wp, nomor_stp, metode = ekstrak_dan_parse_halaman_1(pdf_bytes)
+                    debug_ocr.append((orig_name, metode, raw_text))
 
                     if nama_wp and nomor_stp:
                         base_new_name = f"{nama_wp} {nomor_stp}"
@@ -155,6 +203,7 @@ if uploaded_files:
                         "Nama Wajib Pajak": nama_wp,
                         "Nomor STP": nomor_stp,
                         "Nama Baru": new_name,
+                        "Orientasi/Metode": metode,
                         "Status": status
                     })
 
@@ -164,6 +213,7 @@ if uploaded_files:
                         "Nama Wajib Pajak": "",
                         "Nomor STP": "",
                         "Nama Baru": orig_name,
+                        "Orientasi/Metode": "-",
                         "Status": f"Error: {e}"
                     })
 
@@ -191,9 +241,8 @@ if uploaded_files:
         st.subheader("💻 Script PowerShell (Klik ikon Copy di pojok kanan atas)")
         st.code(ps_script, language="powershell")
 
-        # Bagian Debug untuk melihat hasil bacaan OCR mentah
-        with st.expander("🔍 Debug: Lihat Teks Mentah Hasil OCR (jika ada yang Gagal Parse)"):
-            for fname, txt in debug_ocr:
-                st.markdown(f"**{fname}**")
+        with st.expander("🔍 Debug: Lihat Teks Mentah Hasil OCR"):
+            for fname, metode, txt in debug_ocr:
+                st.markdown(f"**{fname}** — *{metode}*")
                 st.text(txt if txt.strip() else "(Kosong - tidak ada teks terbaca)")
                 st.divider()
