@@ -75,21 +75,23 @@ def parse_data(text: str):
             kandidat = re.sub(r"^[^A-Za-z0-9]+", "", semua_nama[0]).strip()
             nama_wp = bersihkan_nama_file(kandidat)
 
-    # 2. Cari Nomor STP (alfanumerik, contoh: 00182/107/20/005/20 atau mengandung CT)
+    # 2. Cari Nomor STP (Prioritas: format ber-garis miring '/' 5 atau 6 segmen)
+    # Contoh: 00182/107/20/005/20 atau 00270/101/25/005/CT/26
+    pola_segmen_stp = r"[A-Za-z0-9]{2,6}\s*/\s*[A-Za-z0-9]{2,4}\s*/\s*[A-Za-z0-9]{2}\s*/\s*[A-Za-z0-9]{2,4}(?:\s*/\s*[A-Za-z0-9]{1,4}){1,2}"
+
+    # Prioritas 1: setelah label "Nomor" atau "No" yang diikuti format '/'
     match_nomor = re.search(
-        r"No(?:mor)?\s*[:;.\-=]?\s*([A-Za-z0-9][A-Za-z0-9/\-\s]{10,28}[A-Za-z0-9])",
+        rf"No(?:mor)?\s*[:;.\-=]?\s*({pola_segmen_stp})",
         text,
         re.IGNORECASE
     )
     if match_nomor:
         nomor_stp = re.sub(r"[^A-Za-z0-9]", "", match_nomor.group(1)).upper()
     else:
-        match_fallback = re.search(
-            r"\b[A-Za-z0-9]{2,6}\s*/\s*[A-Za-z0-9]{2,4}\s*/\s*[A-Za-z0-9]{2}\s*/\s*[A-Za-z0-9]{2,4}\s*/\s*[A-Za-z0-9]{2}\b",
-            text
-        )
+        # Prioritas 2: cari langsung pola 5 atau 6 segmen '/' di mana saja pada halaman
+        match_fallback = re.search(rf"\b({pola_segmen_stp})\b", text, re.IGNORECASE)
         if match_fallback:
-            nomor_stp = re.sub(r"[^A-Za-z0-9]", "", match_fallback.group(0)).upper()
+            nomor_stp = re.sub(r"[^A-Za-z0-9]", "", match_fallback.group(1)).upper()
 
     return nama_wp, nomor_stp
 
@@ -144,7 +146,6 @@ def baca_teks_halaman(page):
         if cocok_perihal_permohonan(txt) and nama and nomor:
             return txt, nama, nomor, f"Auto-OCR {sudut}°"
 
-        # Simpan kandidat terbaik sementara jika perihal atau data ada yang cocok
         skor_baru = (2 if cocok_perihal_permohonan(txt) else 0) + (1 if nama else 0) + (1 if nomor else 0)
         skor_lama = (2 if cocok_perihal_permohonan(text_terbaik) else 0) + (1 if nama_terbaik else 0) + (1 if nomor_terbaik else 0)
 
@@ -171,12 +172,10 @@ def ekstrak_dan_parse_semua_halaman(pdf_bytes: bytes):
         ketemu_perihal = cocok_perihal_permohonan(txt)
         label_metode = f"Hal {i + 1} ({metode})"
 
-        # Prioritas utama: ketemu perihal permohonan DAN nama & nomor lengkap
         if ketemu_perihal and nama and nomor:
             doc.close()
             return txt, nama, nomor, f"{label_metode} [Perihal Cocok]"
 
-        # Hitung skor jika belum memenuhi prioritas utama
         skor = (10 if ketemu_perihal else 0) + (2 if nama else 0) + (2 if nomor else 0)
         if skor > skor_terbaik:
             skor_terbaik = skor
