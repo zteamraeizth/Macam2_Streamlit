@@ -8,16 +8,13 @@ import fitz  # PyMuPDF
 import pytesseract
 from PIL import Image
 
-# Jika di Windows dan tesseract belum masuk PATH, sesuaikan path di bawah ini:
-# pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-
 st.set_page_config(page_title="Auto Rename PDF (OCR)", page_icon="📝", layout="wide")
 
 st.title("📝 Auto Rename PDF - Wajib Pajak & Nomor STP")
 st.write(
     "Upload banyak file PDF. Program akan membaca **halaman pertama** menggunakan OCR, "
     "mengambil **Nama Wajib Pajak** (di bawah *dari Wajib Pajak*) dan **Nomor STP** (tanpa tanda `/`), "
-    "lalu menghasilkan **ZIP berisi PDF yang sudah di-rename** dan **script PowerShell** untuk rename di lokal."
+    "lalu menghasilkan **ZIP berisi PDF yang sudah di-rename** dan **script PowerShell siap copy-paste**."
 )
 
 def bersihkan_nama_file(teks: str) -> str:
@@ -62,11 +59,10 @@ def parse_data(text: str):
     )
     if match_nama:
         nama_wp = bersihkan_nama_file(match_nama.group(1))
-        # Kadang OCR membaca titik dua atau spasi berlebih di awal
+        # Hapus titik dua/strip/spasi berlebih di awal jika terbaca OCR
         nama_wp = re.sub(r"^[:;\-\s]+", "", nama_wp).strip()
 
     # 2. Cari Nomor STP (format seperti 00182/107/20/005/20)
-    # Prioritas: cari yang diawali kata "Nomor"
     match_nomor = re.search(
         r"Nomor\s*[:;]\s*([0-9/\-\s]{10,30})",
         text,
@@ -112,7 +108,7 @@ if uploaded_files:
         hasil_tabel = []
         ps_lines = [
             "# Script PowerShell untuk merename file PDF secara lokal",
-            "# Letakkan file .ps1 ini di dalam folder yang sama dengan file PDF Anda, lalu jalankan.",
+            "# Jalankan perintah ini di dalam folder yang sama dengan file PDF asli Anda.",
             ""
         ]
 
@@ -196,23 +192,15 @@ if uploaded_files:
 
         ps_script = "\n".join(ps_lines)
 
-        st.subheader("⬇️ Download Output")
-        col1, col2 = st.columns(2)
-        with col1:
-            st.download_button(
-                label="📦 Download Semua PDF (ZIP Sudah Di-rename)",
-                data=zip_bytes,
-                file_name="pdf_renamed.zip",
-                mime="application/zip",
-                type="primary"
-            )
-        with col2:
-            st.download_button(
-                label="💻 Download Script PowerShell (.ps1)",
-                data=ps_script.encode("utf-8-sig"),
-                file_name="rename_pdf_lokal.ps1",
-                mime="text/plain"
-            )
+        st.subheader("⬇️ Output Hasil")
+        st.download_button(
+            label="📦 Download Semua PDF (ZIP Sudah Di-rename)",
+            data=zip_bytes,
+            file_name="pdf_renamed.zip",
+            mime="application/zip",
+            type="primary"
+        )
 
-        with st.expander("Lihat Isi Script PowerShell"):
-            st.code(ps_script, language="powershell")
+        # Langsung tampilkan script PowerShell siap copy-paste
+        st.subheader("💻 Script PowerShell (Klik ikon Copy di pojok kanan atas)")
+        st.code(ps_script, language="powershell")
