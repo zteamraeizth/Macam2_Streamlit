@@ -16,3 +16,4 @@ pypdf
 google-genai
 PyPDF2
 streamlit-sortables
+pytesseract
